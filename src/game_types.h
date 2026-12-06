@@ -32,6 +32,7 @@ typedef struct MemoryBlock
 typedef struct MemorySlot
 {
     bool isFilled;
+    bool bonusGiven;  // true se o bonus de tempo deste slot ja foi entregue
     float errorTimer; // > 0: piscando em vermelho (bloco de valor errado solto aqui)
 
     Vector2 pixelPosition;
@@ -100,6 +101,7 @@ typedef struct Level
     int levelNumber;
     char levelName[64];
     float timeLimit;
+    float slotBonusTime; // segundos extras ganhos ao preencher um slot pela primeira vez
     bool darkEnabled;
 
     int tileMap[MAP_ROWS][MAP_COLS];

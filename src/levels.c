@@ -117,6 +117,7 @@ static void WarnUnreachable(const Level *lvl, const char *path)
 //
 //   @name Nome da fase          (opcional)
 //   @time 90                    (opcional, segundos; padrão 60)
+//   @slotbonus 5                (opcional, segundos extras por slot preenchido; padrao 0)
 //   @dark <0|1>                 (opcional, visao limitada; padrao 1)
 //   @bus <per> <ativo> <aviso>  (opcional, segundos; padrao 4 1.2 0.8)
 //   @door <K-Z> <A-J>           (opcional; porta K..Z abre ao preencher slot A..J)
@@ -173,6 +174,16 @@ static bool ParseLevel(FILE *f, const char *path, Level *lvl)
                     TraceLog(LOG_ERROR, "%s:%d: @time invalido (use: @time 90)", path, lineNo);
                     return false;
                 }
+            }
+            else if (strncmp(line, "@slotbonus", 10) == 0 && (line[10] == '\0' || line[10] == ' '))
+            {
+                float bonus = -1.0f;
+                if (line[10] == '\0' || sscanf(line + 11, "%f", &bonus) != 1 || bonus < 0.0f)
+                {
+                    TraceLog(LOG_ERROR, "%s:%d: @slotbonus invalido (use: @slotbonus <segundos>)", path, lineNo);
+                    return false;
+                }
+                lvl->slotBonusTime = bonus;
             }
             else if (strncmp(line, "@dark", 5) == 0 && (line[5] == '\0' || line[5] == ' '))
             {

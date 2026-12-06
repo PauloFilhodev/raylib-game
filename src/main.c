@@ -204,7 +204,7 @@ int main(void)
             UpdatePlayer(&player, &level, dt);
             UpdateEnemies(&level, dt);
             UpdateSlots(&level, dt);
-            PickUpOrReleaseBlock(&player, &level);
+            timeLeft += PickUpOrReleaseBlock(&player, &level);
             UpdateDoors(&level);
 
             {

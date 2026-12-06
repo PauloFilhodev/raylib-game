@@ -32,6 +32,7 @@ Cada fase é um arquivo `src/levels/levelN.txt` (numeração sequencial; o menu 
 ```
 @name Nome da fase
 @time 90                      tempo em segundos (padrão 60)
+@slotbonus 5                  segundos extras ao preencher um slot pela 1ª vez (padrão 0)
 @dark <0|1>                   visão limitada conforme o tempo acaba (padrão 1)
 @bus <per> <ativo> <aviso>    ciclo do barramento em s (padrão 4 1.2 0.8; ativo + aviso < per)
 @door <K-Z> <A-J>             porta K..Z abre ao preencher o slot A..J (fica aberta na tentativa)

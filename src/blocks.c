@@ -73,8 +73,10 @@ void UpdateSlots(Level *lvl, float dt)
     }
 }
 
-void PickUpOrReleaseBlock(Player *p, Level *lvl)
+float PickUpOrReleaseBlock(Player *p, Level *lvl)
 {
+    float bonusTime = 0.0f;
+
     // Atordoado: nao consegue pegar nem soltar
     if (p->stunTimer <= 0.0f && IsKeyPressed(KEY_SPACE))
     {
@@ -86,7 +88,15 @@ void PickUpOrReleaseBlock(Player *p, Level *lvl)
             block->pixelPosition = p->playerPosition;
             block->isCarried = false;
 
-            FitMemoryBlock(block, lvl);
+            if (FitMemoryBlock(block, lvl) && block->slotIndex >= 0)
+            {
+                MemorySlot *slot = &lvl->memorySlot[block->slotIndex];
+                if (!slot->bonusGiven)
+                {
+                    slot->bonusGiven = true;
+                    bonusTime = lvl->slotBonusTime;
+                }
+            }
 
             p->carryingBlock = NULL;
             p->isHoldingBlock = false;
@@ -130,6 +140,8 @@ void PickUpOrReleaseBlock(Player *p, Level *lvl)
         p->carryingBlock->pixelPosition.x = p->playerPosition.x;
         p->carryingBlock->pixelPosition.y = p->playerPosition.y - 15.0f;
     }
+
+    return bonusTime;
 }
 
 void DrawMemBlocks(const Level *lvl)
