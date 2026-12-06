@@ -1,10 +1,12 @@
 #include <raylib.h>
 #include <raymath.h>
 
+#include <math.h>
 #include <stddef.h>
 
 #include "player.h"
 #include "collision.h"
+#include "levels.h"
 #include "assets.h"
 
 // Duração dos efeitos (segundos)
@@ -12,6 +14,12 @@
 #define STUN_IMMUNITY 2.5f // tempo sem sofrer stun/reverse de novo após ser atordoado
 #define REVERSE_TIME 4.0f
 #define REVERSE_IMMUNITY 2.0f
+#define ENEMY_PENALTY_MIN 5
+#define ENEMY_PENALTY_MAX 10
+#define SHOCK_SLOW_TIME 1.5f
+#define SHOCK_SLOW_MULT 0.5f
+#define SHOCK_TIME_PENALTY 3.0f
+#define SHOCK_IMMUNITY 1.5f
 
 // Tamanho do sprite em pixels (a imagem original tem 40x40)
 #define PLAYER_SPRITE_SIZE 56.0f
@@ -26,16 +34,25 @@ void InitPlayer(Player *p, Vector2 position)
     p->stunTimer = 0.0f;
     p->reverseTimer = 0.0f;
     p->immuneTimer = 0.0f;
+    p->slowTimer = 0.0f;
+    p->speedMultiplier = 1.0f;
+    p->shockImmune = 0.0f;
 }
 
 void UpdatePlayer(Player *p, Level *lvl, float dt)
 {
     if (p->stunTimer > 0.0f)
-        p->stunTimer -= dt;
+        p->stunTimer = fmaxf(0.0f, p->stunTimer - dt);
     if (p->reverseTimer > 0.0f)
-        p->reverseTimer -= dt;
+        p->reverseTimer = fmaxf(0.0f, p->reverseTimer - dt);
     if (p->immuneTimer > 0.0f)
-        p->immuneTimer -= dt;
+        p->immuneTimer = fmaxf(0.0f, p->immuneTimer - dt);
+    if (p->slowTimer > 0.0f)
+        p->slowTimer = fmaxf(0.0f, p->slowTimer - dt);
+    if (p->shockImmune > 0.0f)
+        p->shockImmune = fmaxf(0.0f, p->shockImmune - dt);
+
+    p->speedMultiplier = (p->slowTimer > 0.0f) ? SHOCK_SLOW_MULT : 1.0f;
 
     // Atordoado: não se move
     if (p->stunTimer <= 0.0f)
@@ -61,9 +78,10 @@ void UpdatePlayer(Player *p, Level *lvl, float dt)
         if (Vector2Length(direction) > 0.0f)
         {
             direction = Vector2Normalize(direction);
+            float moveSpeed = p->speed * p->speedMultiplier;
 
-            p->playerPosition.x += direction.x * p->speed * dt;
-            p->playerPosition.y += direction.y * p->speed * dt;
+            p->playerPosition.x += direction.x * moveSpeed * dt;
+            p->playerPosition.y += direction.y * moveSpeed * dt;
         }
     }
 
@@ -71,8 +89,11 @@ void UpdatePlayer(Player *p, Level *lvl, float dt)
     ResolveWallCollisions(p, lvl);
 }
 
-bool CheckEnemyCollisions(Player *p, const Level *lvl)
+bool CheckEnemyCollisions(Player *p, const Level *lvl, float *timePenalty)
 {
+    if (timePenalty != NULL)
+        *timePenalty = 0.0f;
+
     for (int i = 0; i < lvl->enemyCount; i++)
     {
         const Enemy *e = &lvl->enemy[i];
@@ -92,6 +113,8 @@ bool CheckEnemyCollisions(Player *p, const Level *lvl)
             {
                 p->stunTimer = STUN_TIME;
                 p->immuneTimer = STUN_IMMUNITY;
+                if (timePenalty != NULL)
+                    *timePenalty += (float)GetRandomValue(ENEMY_PENALTY_MIN, ENEMY_PENALTY_MAX);
             }
             break;
 
@@ -100,12 +123,47 @@ bool CheckEnemyCollisions(Player *p, const Level *lvl)
             {
                 p->reverseTimer = REVERSE_TIME;
                 p->immuneTimer = REVERSE_IMMUNITY;
+                if (timePenalty != NULL)
+                    *timePenalty += (float)GetRandomValue(ENEMY_PENALTY_MIN, ENEMY_PENALTY_MAX);
             }
             break;
         }
     }
 
     return false;
+}
+
+float CheckBusShock(Player *p, const Level *lvl)
+{
+    if (GetBusPhase(lvl) != BUS_ACTIVE || p->shockImmune > 0.0f)
+        return 0.0f;
+
+    Vector2 pos = p->playerPosition;
+    int colStart = (int)floorf((pos.x - p->radius) / TILE_SIZE);
+    int colEnd = (int)floorf((pos.x + p->radius) / TILE_SIZE);
+    int rowStart = (int)floorf((pos.y - p->radius) / TILE_SIZE);
+    int rowEnd = (int)floorf((pos.y + p->radius) / TILE_SIZE);
+
+    for (int row = rowStart; row <= rowEnd; row++)
+    {
+        for (int col = colStart; col <= colEnd; col++)
+        {
+            if (row < 0 || row >= MAP_ROWS || col < 0 || col >= MAP_COLS)
+                continue;
+            if (lvl->tileMap[row][col] != TILE_BUS)
+                continue;
+
+            Rectangle tile = {(float)(col * TILE_SIZE), (float)(row * TILE_SIZE), TILE_SIZE, TILE_SIZE};
+            if (CheckCollisionCircleRec(pos, p->radius, tile))
+            {
+                p->slowTimer = SHOCK_SLOW_TIME;
+                p->shockImmune = SHOCK_IMMUNITY;
+                return SHOCK_TIME_PENALTY;
+            }
+        }
+    }
+
+    return 0.0f;
 }
 
 void DrawPlayer(const Player *p)
@@ -116,6 +174,8 @@ void DrawPlayer(const Player *p)
         color = YELLOW;
     else if (p->reverseTimer > 0.0f)
         color = MAGENTA;
+    else if (p->slowTimer > 0.0f)
+        color = SKYBLUE;
 
     // Pisca (fica mais transparente) enquanto esta imune
     if (p->immuneTimer > 0.0f && ((int)(p->immuneTimer * 10.0f) % 2 == 0))

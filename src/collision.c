@@ -5,13 +5,23 @@
 
 #include "collision.h"
 
-// Fora do mapa conta como parede
+// Fora do mapa conta como parede; portas fechadas tambem bloqueiam
 bool IsWallTile(const Level *lvl, int row, int col)
 {
     if (row < 0 || row >= MAP_ROWS || col < 0 || col >= MAP_COLS)
         return true;
 
-    return lvl->tileMap[row][col] == TILE_WALL;
+    int tile = lvl->tileMap[row][col];
+    if (tile == TILE_WALL)
+        return true;
+
+    if (tile == TILE_DOOR)
+    {
+        int id = lvl->doorId[row][col];
+        return !lvl->doors[id].isOpen;
+    }
+
+    return false;
 }
 
 // COLISÃO COM PAREDES (resolução por empurrão)

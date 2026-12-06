@@ -25,7 +25,7 @@ static Color ValueColor(int value)
     return palette[(value - 1) % 10];
 }
 
-// A patrulha é reta (mesma linha ou mesma coluna). Confere se não atravessa parede.
+// A patrulha é reta (mesma linha ou mesma coluna). Confere se não atravessa parede ou porta.
 static bool PatrolIsClear(const Level *lvl, int ac, int ar, int bc, int br)
 {
     int dc = (bc > ac) - (bc < ac);
@@ -34,7 +34,7 @@ static bool PatrolIsClear(const Level *lvl, int ac, int ar, int bc, int br)
 
     while (true)
     {
-        if (lvl->tileMap[r][c] == TILE_WALL)
+        if (lvl->tileMap[r][c] == TILE_WALL || lvl->tileMap[r][c] == TILE_DOOR)
             return false;
         if (c == bc && r == br)
             return true;
@@ -43,11 +43,83 @@ static bool PatrolIsClear(const Level *lvl, int ac, int ar, int bc, int br)
     }
 }
 
+// Flood fill a partir do spawn do jogador (considerando todas as portas abertas).
+// Emite TraceLog(LOG_WARNING) se algum bloco ou slot continuar inacessivel.
+static void WarnUnreachable(const Level *lvl, const char *path)
+{
+    bool visited[MAP_ROWS][MAP_COLS] = {{false}};
+    int qRow[MAP_ROWS * MAP_COLS];
+    int qCol[MAP_ROWS * MAP_COLS];
+    int head = 0, tail = 0;
+
+    int startRow = (int)(lvl->spawnPlayer.y / TILE_SIZE);
+    int startCol = (int)(lvl->spawnPlayer.x / TILE_SIZE);
+
+    if (startRow < 0 || startRow >= MAP_ROWS || startCol < 0 || startCol >= MAP_COLS)
+        return;
+
+    visited[startRow][startCol] = true;
+    qRow[tail] = startRow;
+    qCol[tail] = startCol;
+    tail++;
+
+    const int dr[4] = {-1, 1, 0, 0};
+    const int dc[4] = {0, 0, -1, 1};
+
+    while (head < tail)
+    {
+        int r = qRow[head];
+        int c = qCol[head];
+        head++;
+
+        for (int k = 0; k < 4; k++)
+        {
+            int nr = r + dr[k];
+            int nc = c + dc[k];
+
+            if (nr < 0 || nr >= MAP_ROWS || nc < 0 || nc >= MAP_COLS)
+                continue;
+            if (visited[nr][nc] || lvl->tileMap[nr][nc] == TILE_WALL)
+                continue;
+
+            visited[nr][nc] = true;
+            qRow[tail] = nr;
+            qCol[tail] = nc;
+            tail++;
+        }
+    }
+
+    for (int i = 0; i < lvl->blockCount; i++)
+    {
+        int r = (int)(lvl->memoryBlock[i].pixelPosition.y / TILE_SIZE);
+        int c = (int)(lvl->memoryBlock[i].pixelPosition.x / TILE_SIZE);
+        if (r >= 0 && r < MAP_ROWS && c >= 0 && c < MAP_COLS && !visited[r][c])
+        {
+            TraceLog(LOG_WARNING, "%s: bloco '%c' inacessivel mesmo com todas as portas abertas",
+                     path, 'a' + lvl->memoryBlock[i].blockValue - 1);
+        }
+    }
+
+    for (int i = 0; i < lvl->blockSlots; i++)
+    {
+        int r = (int)(lvl->memorySlot[i].pixelPosition.y / TILE_SIZE);
+        int c = (int)(lvl->memorySlot[i].pixelPosition.x / TILE_SIZE);
+        if (r >= 0 && r < MAP_ROWS && c >= 0 && c < MAP_COLS && !visited[r][c])
+        {
+            TraceLog(LOG_WARNING, "%s: slot '%c' inacessivel mesmo com todas as portas abertas",
+                     path, 'A' + lvl->memorySlot[i].slotValue - 1);
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // FORMATO DO ARQUIVO DE FASE
 //
 //   @name Nome da fase          (opcional)
 //   @time 90                    (opcional, segundos; padrão 60)
+//   @dark <0|1>                 (opcional, visao limitada; padrao 1)
+//   @bus <per> <ativo> <aviso>  (opcional, segundos; padrao 4 1.2 0.8)
+//   @door <K-Z> <A-J>           (opcional; porta K..Z abre ao preencher slot A..J)
 //   @enemy <id> <K|S|R> <vel>   (opcional; id de 0 a 9; vel em pixels/s)
 //   ...18 linhas com 32 caracteres cada:
 //
@@ -56,6 +128,7 @@ static bool PatrolIsClear(const Level *lvl, int ac, int ar, int bc, int br)
 //   0-9  pontos A e B da patrulha do inimigo com esse id (cada dígito aparece 2 vezes)
 //   a-j  bloco de memória (a = valor 1, b = valor 2, ...)
 //   A-J  slot de memória  (A = valor 1, B = valor 2, ...)  -> aceita o bloco de mesma letra
+//   K-Z  porta ligada a um slot via @door
 // ---------------------------------------------------------------------------------------------
 static bool ParseLevel(FILE *f, const char *path, Level *lvl)
 {
@@ -100,6 +173,56 @@ static bool ParseLevel(FILE *f, const char *path, Level *lvl)
                     TraceLog(LOG_ERROR, "%s:%d: @time invalido (use: @time 90)", path, lineNo);
                     return false;
                 }
+            }
+            else if (strncmp(line, "@dark", 5) == 0 && (line[5] == '\0' || line[5] == ' '))
+            {
+                int val = -1;
+                if (line[5] == '\0' || sscanf(line + 6, "%d", &val) != 1 || (val != 0 && val != 1))
+                {
+                    TraceLog(LOG_ERROR, "%s:%d: @dark invalido (use: @dark 0 ou @dark 1)", path, lineNo);
+                    return false;
+                }
+                lvl->darkEnabled = (val == 1);
+            }
+            else if (strncmp(line, "@bus ", 5) == 0)
+            {
+                float period, active, warning;
+
+                if (sscanf(line + 5, "%f %f %f", &period, &active, &warning) != 3 ||
+                    period <= 0.0f || active <= 0.0f || warning <= 0.0f ||
+                    active + warning >= period)
+                {
+                    TraceLog(LOG_ERROR,
+                             "%s:%d: @bus invalido (use: @bus <periodo> <ativo> <aviso>, com ativo + aviso < periodo)",
+                             path, lineNo);
+                    return false;
+                }
+
+                lvl->bus.period = period;
+                lvl->bus.active = active;
+                lvl->bus.warning = warning;
+            }
+            else if (strncmp(line, "@door", 5) == 0 && (line[5] == '\0' || line[5] == ' '))
+            {
+                char doorCh = '\0', slotCh = '\0';
+
+                if (line[5] == '\0' || sscanf(line + 6, " %c %c", &doorCh, &slotCh) != 2 ||
+                    doorCh < 'K' || doorCh > 'Z' || slotCh < 'A' || slotCh > 'J')
+                {
+                    TraceLog(LOG_ERROR, "%s:%d: @door invalido (use: @door <K-Z> <A-J>)", path, lineNo);
+                    return false;
+                }
+
+                int id = doorCh - 'K';
+                if (lvl->doors[id].defined)
+                {
+                    TraceLog(LOG_ERROR, "%s:%d: a porta '%c' ja foi definida antes", path, lineNo, doorCh);
+                    return false;
+                }
+
+                lvl->doors[id].defined = true;
+                lvl->doors[id].slotValue = slotCh - 'A' + 1;
+                lvl->doors[id].color = ValueColor(lvl->doors[id].slotValue);
             }
             else if (strncmp(line, "@enemy ", 7) == 0)
             {
@@ -205,10 +328,8 @@ static bool ParseLevel(FILE *f, const char *path, Level *lvl)
                 }
 
                 MemoryBlock *b = &lvl->memoryBlock[lvl->blockCount++];
-                b->gridX = c;
-                b->gridY = row;
                 b->pixelPosition = TileToPixel(c, row);
-                b->spawnPosition = b->pixelPosition;
+                b->slotIndex = -1;
                 b->radius = 14.0f;
                 b->blockValue = ch - 'a' + 1;
                 b->blockColor = ValueColor(b->blockValue);
@@ -222,13 +343,16 @@ static bool ParseLevel(FILE *f, const char *path, Level *lvl)
                 }
 
                 MemorySlot *s = &lvl->memorySlot[lvl->blockSlots++];
-                s->gridX = c;
-                s->gridY = row;
                 s->pixelPosition = (Vector2){c * TILE_SIZE, row * TILE_SIZE};
-                s->spawnPosition = s->pixelPosition;
-                s->hitbox = (Rectangle){s->pixelPosition.x, s->pixelPosition.y, TILE_SIZE, TILE_SIZE};
                 s->slotValue = ch - 'A' + 1;
                 s->slotColor = ValueColor(s->slotValue);
+            }
+            else if (ch >= 'K' && ch <= 'Z')
+            {
+                int id = ch - 'K';
+                lvl->tileMap[row][c] = TILE_DOOR;
+                lvl->doorId[row][c] = id;
+                lvl->doors[id].usedInMap = true;
             }
             else
             {
@@ -280,6 +404,37 @@ static bool ParseLevel(FILE *f, const char *path, Level *lvl)
         }
     }
 
+    // Toda porta usada no mapa precisa de @door e de um slot valido no mapa
+    for (int id = 0; id < MAX_DOORS; id++)
+    {
+        if (lvl->doors[id].usedInMap && !lvl->doors[id].defined)
+        {
+            TraceLog(LOG_ERROR, "%s: a porta '%c' no mapa nao tem linha @door correspondente",
+                     path, 'K' + id);
+            return false;
+        }
+
+        if (lvl->doors[id].defined)
+        {
+            bool slotExists = false;
+            for (int i = 0; i < lvl->blockSlots; i++)
+            {
+                if (lvl->memorySlot[i].slotValue == lvl->doors[id].slotValue)
+                {
+                    slotExists = true;
+                    break;
+                }
+            }
+
+            if (!slotExists)
+            {
+                TraceLog(LOG_ERROR, "%s: a porta '%c' referencia o slot '%c', que nao existe no mapa",
+                         path, 'K' + id, 'A' + lvl->doors[id].slotValue - 1);
+                return false;
+            }
+        }
+    }
+
     // Monta os inimigos (as linhas @enemy podem vir antes ou depois do mapa)
     for (int id = 0; id < MAX_ENEMIES; id++)
     {
@@ -305,7 +460,7 @@ static bool ParseLevel(FILE *f, const char *path, Level *lvl)
 
         if (!PatrolIsClear(lvl, ac, ar, bc, br))
         {
-            TraceLog(LOG_ERROR, "%s: a patrulha do inimigo %d atravessa uma parede", path, id);
+            TraceLog(LOG_ERROR, "%s: a patrulha do inimigo %d atravessa uma parede ou porta", path, id);
             return false;
         }
 
@@ -318,6 +473,8 @@ static bool ParseLevel(FILE *f, const char *path, Level *lvl)
         e->half = 14.0f;
         e->toB = true;
     }
+
+    WarnUnreachable(lvl, path);
 
     return true;
 }
@@ -333,6 +490,11 @@ bool LoadLevel(const char *path, Level *lvl)
 
     memset(lvl, 0, sizeof *lvl);
     lvl->timeLimit = 60.0f; // valor padrão
+    lvl->darkEnabled = true;
+    lvl->bus.period = 4.0f;
+    lvl->bus.active = 1.2f;
+    lvl->bus.warning = 0.8f;
+    lvl->bus.timer = 0.0f;
     snprintf(lvl->levelName, sizeof lvl->levelName, "Fase sem nome");
 
     bool ok = ParseLevel(f, path, lvl);
@@ -367,6 +529,43 @@ void UpdateEnemies(Level *lvl, float dt)
     }
 }
 
+void UpdateBusCycle(Level *lvl, float dt)
+{
+    if (lvl->bus.period <= 0.0f)
+        return;
+
+    lvl->bus.timer += dt;
+    while (lvl->bus.timer >= lvl->bus.period)
+        lvl->bus.timer -= lvl->bus.period;
+}
+
+void UpdateDoors(Level *lvl)
+{
+    for (int i = 0; i < lvl->blockSlots; i++)
+    {
+        if (!lvl->memorySlot[i].isFilled)
+            continue;
+
+        for (int d = 0; d < MAX_DOORS; d++)
+        {
+            if (lvl->doors[d].defined && lvl->doors[d].slotValue == lvl->memorySlot[i].slotValue)
+                lvl->doors[d].isOpen = true;
+        }
+    }
+}
+
+BusPhase GetBusPhase(const Level *lvl)
+{
+    float warnStart = lvl->bus.period - lvl->bus.active - lvl->bus.warning;
+    float activeStart = lvl->bus.period - lvl->bus.active;
+
+    if (lvl->bus.timer >= activeStart)
+        return BUS_ACTIVE;
+    if (lvl->bus.timer >= warnStart)
+        return BUS_WARNING;
+    return BUS_IDLE;
+}
+
 int CountFilledSlots(const Level *lvl)
 {
     int n = 0;
@@ -383,6 +582,86 @@ int CountFilledSlots(const Level *lvl)
 // ---------------------------------------------------------------------------------------------
 // DESENHO
 
+// Desenha um tile de barramento de acordo com a fase atual do pulso
+static void DrawBusTile(const Level *lvl, int x, int y)
+{
+    BusPhase phase = GetBusPhase(lvl);
+
+    if (phase == BUS_IDLE)
+    {
+        DrawRectangle(x, y, TILE_SIZE, TILE_SIZE, (Color){200, 160, 0, 255});
+        return;
+    }
+
+    if (phase == BUS_WARNING)
+    {
+        float warnStart = lvl->bus.period - lvl->bus.active - lvl->bus.warning;
+        float elapsed = lvl->bus.timer - warnStart;
+        float frac = (lvl->bus.warning > 0.0f) ? (elapsed / lvl->bus.warning) : 0.0f;
+        int blink = (int)(elapsed * (8.0f + 8.0f * frac)) % 2;
+
+        Color fill = blink ? (Color){255, 110, 0, 255} : (Color){255, 225, 80, 255};
+        DrawRectangle(x, y, TILE_SIZE, TILE_SIZE, fill);
+
+        if (blink)
+            DrawRectangleLinesEx((Rectangle){(float)x + 2, (float)y + 2, TILE_SIZE - 4, TILE_SIZE - 4}, 2.0f, WHITE);
+        return;
+    }
+
+    // BUS_ACTIVE: cor viva com linhas eletricas alternadas
+    DrawRectangle(x, y, TILE_SIZE, TILE_SIZE, (Color){30, 190, 255, 255});
+
+    int offset = ((int)(lvl->bus.timer * 20.0f) % 2) * 3;
+    for (int i = 0; i < 3; i++)
+    {
+        int ly = y + 7 + i * 11 + offset;
+        Color lineColor = (i % 2 == 0) ? WHITE : YELLOW;
+        DrawLine(x + 3, ly, x + TILE_SIZE / 2, ly - 3, lineColor);
+        DrawLine(x + TILE_SIZE / 2, ly - 3, x + TILE_SIZE - 3, ly + 2, lineColor);
+    }
+
+    DrawRectangleLinesEx((Rectangle){(float)x + 1, (float)y + 1, TILE_SIZE - 2, TILE_SIZE - 2}, 2.0f, WHITE);
+}
+
+// Desenha uma porta fechada (barreira com cor/letra do slot) ou aberta (contorno sutil)
+static void DrawDoorTile(const Level *lvl, int row, int col, int x, int y)
+{
+    const Door *door = &lvl->doors[lvl->doorId[row][col]];
+    const char *label = TextFormat("%c", 'A' + door->slotValue - 1);
+
+    if (door->isOpen)
+    {
+        if (gAssets.tilemap.id != 0)
+            DrawTileFromSheet(col % 3, row % 3, x, y, WHITE);
+        else
+            DrawRectangle(x, y, TILE_SIZE, TILE_SIZE, (Color){46, 70, 89, 255});
+
+        DrawRectangle(x, y, TILE_SIZE, TILE_SIZE, Fade(door->color, 0.12f));
+        DrawRectangleLinesEx((Rectangle){(float)x + 2, (float)y + 2, TILE_SIZE - 4, TILE_SIZE - 4},
+                             1.0f, Fade(door->color, 0.65f));
+        DrawText(label, x + 4, y + 2, 12, Fade(WHITE, 0.45f));
+        return;
+    }
+
+    if (gAssets.tilemap.id != 0)
+    {
+        DrawTileFromSheet(3, 1, x, y, door->color);
+    }
+    else
+    {
+        DrawRectangle(x, y, TILE_SIZE, TILE_SIZE, door->color);
+        DrawRectangle(x, y, TILE_SIZE, 6, Fade(BLACK, 0.35f));
+        DrawRectangle(x, y + TILE_SIZE - 6, TILE_SIZE, 6, Fade(BLACK, 0.35f));
+    }
+    DrawRectangleLinesEx((Rectangle){(float)x + 1, (float)y + 1, TILE_SIZE - 2, TILE_SIZE - 2}, 2.0f, WHITE);
+
+    int w = MeasureText(label, 20);
+    int tx = x + (TILE_SIZE - w) / 2;
+    int ty = y + (TILE_SIZE - 20) / 2;
+    DrawText(label, tx + 1, ty + 1, 20, BLACK);
+    DrawText(label, tx, ty, 20, WHITE);
+}
+
 void DrawLevel(const Level *lvl)
 {
     for (int r = 0; r < MAP_ROWS; r++)
@@ -395,13 +674,22 @@ void DrawLevel(const Level *lvl)
             switch (lvl->tileMap[r][c])
             {
             case TILE_WALL:
-                DrawRectangle(x, y, TILE_SIZE, TILE_SIZE, (Color){15, 18, 28, 255});
+                if (gAssets.tilemap.id != 0)
+                    DrawTileFromSheet(4, 0, x, y, WHITE);
+                else
+                    DrawRectangle(x, y, TILE_SIZE, TILE_SIZE, (Color){15, 18, 28, 255});
                 break;
             case TILE_BUS:
-                DrawRectangle(x, y, TILE_SIZE, TILE_SIZE, (Color){200, 160, 0, 255});
+                DrawBusTile(lvl, x, y);
+                break;
+            case TILE_DOOR:
+                DrawDoorTile(lvl, r, c, x, y);
                 break;
             default:
-                DrawRectangle(x, y, TILE_SIZE, TILE_SIZE, (Color){46, 70, 89, 255});
+                if (gAssets.tilemap.id != 0)
+                    DrawTileFromSheet(c % 3, r % 3, x, y, WHITE);
+                else
+                    DrawRectangle(x, y, TILE_SIZE, TILE_SIZE, (Color){46, 70, 89, 255});
                 break;
             }
 

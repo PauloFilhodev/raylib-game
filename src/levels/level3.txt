@@ -1,5 +1,5 @@
 @name Memoria-Cache
-@time 90
+@time 50
 @enemy 0 S 320
 @enemy 1 R 400
 @enemy 2 K 200

@@ -21,44 +21,55 @@ static void ReleaseSlotOfBlock(MemoryBlock *block, Level *lvl)
     if (!block->isPlaced)
         return;
 
-    for (int i = 0; i < lvl->blockSlots; i++)
-    {
-        MemorySlot *slot = &lvl->memorySlot[i];
+    if (block->slotIndex >= 0 && block->slotIndex < lvl->blockSlots)
+        lvl->memorySlot[block->slotIndex].isFilled = false;
 
-        if (slot->isFilled &&
-            Vector2Distance(block->pixelPosition, SlotCenter(slot)) < 1.0f)
-        {
-            slot->isFilled = false;
-            break;
-        }
-    }
-
+    block->slotIndex = -1;
     block->isPlaced = false;
 }
 
-// Tenta encaixar o bloco em um slot livre próximo E com o mesmo valor
-void FitMemoryBlock(MemoryBlock *block, Level *lvl)
+// Tempo que o slot pisca em vermelho ao receber um bloco errado
+#define SLOT_ERROR_TIME 0.6f
+
+bool FitMemoryBlock(MemoryBlock *block, Level *lvl)
 {
+    MemorySlot *wrongSlot = NULL;
+
     for (int i = 0; i < lvl->blockSlots; i++)
     {
         MemorySlot *slot = &lvl->memorySlot[i];
+
+        if (Vector2Distance(block->pixelPosition, SlotCenter(slot)) > TILE_SIZE)
+            continue;
+
+        if (slot->slotValue != block->blockValue)
+        {
+            wrongSlot = slot; // perto de um slot que não é o dele
+            continue;
+        }
 
         if (slot->isFilled)
             continue;
 
-        if (slot->slotValue != block->blockValue)
-            continue;
+        block->pixelPosition = SlotCenter(slot);
+        block->isPlaced = true;
+        block->slotIndex = i;
+        slot->isFilled = true;
+        return true;
+    }
 
-        Vector2 slotCenter = SlotCenter(slot);
+    if (wrongSlot != NULL)
+        wrongSlot->errorTimer = SLOT_ERROR_TIME;
 
-        if (Vector2Distance(block->pixelPosition, slotCenter) <= TILE_SIZE)
-        {
-            block->pixelPosition = slotCenter;
-            block->isPlaced = true;
-            slot->isFilled = true;
+    return false;
+}
 
-            return;
-        }
+void UpdateSlots(Level *lvl, float dt)
+{
+    for (int i = 0; i < lvl->blockSlots; i++)
+    {
+        if (lvl->memorySlot[i].errorTimer > 0.0f)
+            lvl->memorySlot[i].errorTimer -= dt;
     }
 }
 
@@ -168,8 +179,16 @@ void DrawMemSlots(const Level *lvl)
         int x = (int)s->pixelPosition.x;
         int y = (int)s->pixelPosition.y;
 
-        // Retângulo primeiro, texto depois
-        DrawRectangle(x, y, TILE_SIZE, TILE_SIZE, Fade(s->slotColor, s->isFilled ? 0.9f : 0.6f));
+        // Tile do conector primeiro, texto depois
+        if (gAssets.tilemap.id != 0)
+            DrawTileFromSheet(3, 0, x, y, Fade(s->slotColor, s->isFilled ? 0.95f : 0.75f));
+        else
+            DrawRectangle(x, y, TILE_SIZE, TILE_SIZE, Fade(s->slotColor, s->isFilled ? 0.9f : 0.6f));
+
+        // Feedback de bloco errado: pisca em vermelho
+        if (s->errorTimer > 0.0f && ((int)(s->errorTimer * 12.0f) % 2 == 0))
+            DrawRectangle(x, y, TILE_SIZE, TILE_SIZE, Fade(RED, 0.8f));
+
         DrawRectangleLines(x, y, TILE_SIZE, TILE_SIZE, WHITE);
         DrawText(TextFormat("%d", s->slotValue), x + 4, y + 2, 16, WHITE);
     }

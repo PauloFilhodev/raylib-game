@@ -27,3 +27,6 @@ build/
 Thumbs.db
 Desktop.ini
 .DS_Store
+# Save local do jogador
+save.txt
+src/save.txt

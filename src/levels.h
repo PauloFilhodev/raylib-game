@@ -7,6 +7,9 @@
 bool LoadLevel(const char *path, Level *lvl);
 
 void UpdateEnemies(Level *lvl, float dt);
+void UpdateBusCycle(Level *lvl, float dt);
+void UpdateDoors(Level *lvl);
+BusPhase GetBusPhase(const Level *lvl);
 
 void DrawLevel(const Level *lvl);
 void DrawEnemies(const Level *lvl);
