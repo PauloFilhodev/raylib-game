@@ -19,6 +19,14 @@ static Texture2D LoadSprite(const char *path)
     return t;
 }
 
+static Sound LoadSfx(const char *path)
+{
+    Sound s = LoadSound(path);
+    if (!IsSoundValid(s))
+        TraceLog(LOG_WARNING, "Som nao carregou: %s", path);
+    return s;
+}
+
 void LoadAssets(void)
 {
     gAssets.player = LoadSprite("assets/enemies/player.png");
@@ -28,6 +36,21 @@ void LoadAssets(void)
     gAssets.enemy[0] = LoadSprite("assets/enemies/virus_kill.png");
     gAssets.enemy[1] = LoadSprite("assets/enemies/virus_stun.png");
     gAssets.enemy[2] = LoadSprite("assets/enemies/virus_reverse.png");
+
+    if (IsAudioDeviceReady())
+    {
+        gAssets.ambientMusic = LoadMusicStream("assets/sounds/ambient_sound.wav");
+        if (IsMusicValid(gAssets.ambientMusic))
+            gAssets.ambientMusic.looping = true;
+        else
+            TraceLog(LOG_WARNING, "Musica ambiente nao carregou: assets/sounds/ambient_sound.wav");
+
+        gAssets.sndDamage = LoadSfx("assets/sounds/damage.wav");
+        gAssets.sndGameOver = LoadSfx("assets/sounds/game_over.wav");
+        gAssets.sndLast10 = LoadSfx("assets/sounds/last_10_seconds.wav");
+        gAssets.sndMenuSelect = LoadSfx("assets/sounds/menu_selection.wav");
+        gAssets.sndPhaseStart = LoadSfx("assets/sounds/phase_start.wav");
+    }
 }
 
 void UnloadAssets(void)
@@ -44,7 +67,47 @@ void UnloadAssets(void)
         if (gAssets.enemy[i].id != 0)
             UnloadTexture(gAssets.enemy[i]);
 
+    if (IsAudioDeviceReady())
+    {
+        if (IsMusicValid(gAssets.ambientMusic))
+            UnloadMusicStream(gAssets.ambientMusic);
+        if (IsSoundValid(gAssets.sndDamage))
+            UnloadSound(gAssets.sndDamage);
+        if (IsSoundValid(gAssets.sndGameOver))
+            UnloadSound(gAssets.sndGameOver);
+        if (IsSoundValid(gAssets.sndLast10))
+            UnloadSound(gAssets.sndLast10);
+        if (IsSoundValid(gAssets.sndMenuSelect))
+            UnloadSound(gAssets.sndMenuSelect);
+        if (IsSoundValid(gAssets.sndPhaseStart))
+            UnloadSound(gAssets.sndPhaseStart);
+    }
+
     gAssets = (Assets){0};
+}
+
+void PlaySfx(Sound s)
+{
+    if (IsAudioDeviceReady() && IsSoundValid(s))
+        PlaySound(s);
+}
+
+void StopSfx(Sound s)
+{
+    if (IsAudioDeviceReady() && IsSoundValid(s))
+        StopSound(s);
+}
+
+void PauseSfx(Sound s)
+{
+    if (IsAudioDeviceReady() && IsSoundValid(s))
+        PauseSound(s);
+}
+
+void ResumeSfx(Sound s)
+{
+    if (IsAudioDeviceReady() && IsSoundValid(s))
+        ResumeSound(s);
 }
 
 void DrawTileFromSheet(int tileCol, int tileRow, int x, int y, Color tint)

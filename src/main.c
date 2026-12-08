@@ -79,7 +79,15 @@ static int CountLevels(void)
 // ---------------------------------------------------------------------------------------------
 // CARREGAMENTO DO LEVEL
 
-static bool StartLevel(int number, Level *lvl, Player *p, float *timeLeft)
+static void StopPhaseAudio(bool *last10Triggered)
+{
+    StopSfx(gAssets.sndLast10);
+    StopSfx(gAssets.sndPhaseStart);
+    StopSfx(gAssets.sndGameOver);
+    *last10Triggered = false;
+}
+
+static bool StartLevel(int number, Level *lvl, Player *p, float *timeLeft, bool *last10Triggered)
 {
     if (!LoadLevel(LevelPath(number), lvl))
         return false;
@@ -87,6 +95,8 @@ static bool StartLevel(int number, Level *lvl, Player *p, float *timeLeft)
     lvl->levelNumber = number;
     InitPlayer(p, lvl->spawnPlayer);
     *timeLeft = lvl->timeLimit;
+    StopPhaseAudio(last10Triggered);
+    PlaySfx(gAssets.sndPhaseStart);
 
     return true;
 }
@@ -137,16 +147,21 @@ static void DrawHUD(const Level *lvl, const Player *p, float timeLeft)
 int main(void)
 {
     InitWindow(WINDOW_WIDTH, WINDOW_HEIGHT, "Byte Bound");
+    InitAudioDevice();
     SetTargetFPS(60);
 
     FindGameFolder(); // garante que "levels/" e "assets/" sejam achados
-    LoadAssets();     // texturas (precisa da janela aberta)
+    LoadAssets();     // texturas e sons (precisa da janela e audio abertos)
     InitLighting(WINDOW_WIDTH, WINDOW_HEIGHT);
+
+    if (IsAudioDeviceReady() && IsMusicValid(gAssets.ambientMusic))
+        PlayMusicStream(gAssets.ambientMusic);
 
     Player player = {0};
     Level level = {0};
     int currentLevel = 1;
     float timeLeft = 0.0f;
+    bool last10Triggered = false;
     GameState state = STATE_MENU;
     const char *endReason = "";
     bool hasNextLevel = false;
@@ -172,6 +187,9 @@ int main(void)
         if (dt > MAX_DT)
             dt = MAX_DT;
 
+        if (IsAudioDeviceReady() && IsMusicValid(gAssets.ambientMusic))
+            UpdateMusicStream(gAssets.ambientMusic);
+
         // ATUALIZAÇÕES DO JOGO
         switch (state)
         {
@@ -179,14 +197,20 @@ int main(void)
             if (levelCount > 0)
             {
                 if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S))
+                {
                     selected = selected % levelCount + 1;
+                    PlaySfx(gAssets.sndMenuSelect);
+                }
                 if (IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_W))
+                {
                     selected = (selected + levelCount - 2) % levelCount + 1;
+                    PlaySfx(gAssets.sndMenuSelect);
+                }
 
                 if (IsKeyPressed(KEY_ENTER))
                 {
                     currentLevel = selected;
-                    state = StartLevel(currentLevel, &level, &player, &timeLeft) ? STATE_PLAYING : STATE_ERROR;
+                    state = StartLevel(currentLevel, &level, &player, &timeLeft, &last10Triggered) ? STATE_PLAYING : STATE_ERROR;
                 }
             }
             break;
@@ -194,6 +218,7 @@ int main(void)
         case STATE_PLAYING:
             if (IsKeyPressed(KEY_P))
             {
+                PauseSfx(gAssets.sndLast10);
                 state = STATE_PAUSED;
                 break;
             }
@@ -208,8 +233,9 @@ int main(void)
             UpdateDoors(&level);
 
             {
+                float busShock = CheckBusShock(&player, &level);
+                timeLeft -= busShock;
                 float enemyPenalty = 0.0f;
-                timeLeft -= CheckBusShock(&player, &level);
                 bool killed = CheckEnemyCollisions(&player, &level, &enemyPenalty);
                 timeLeft -= enemyPenalty;
 
@@ -217,47 +243,78 @@ int main(void)
                 // do toque do vírus ou do fim do tempo não deve contar como derrota.
                 if (CountFilledSlots(&level) == level.blockSlots)
                 {
+                    StopPhaseAudio(&last10Triggered);
                     hasNextLevel = FileExists(LevelPath(currentLevel + 1));
                     state = STATE_WIN;
                 }
                 else if (killed)
                 {
+                    StopPhaseAudio(&last10Triggered);
+                    PlaySfx(gAssets.sndGameOver);
                     endReason = "VIRUS DETECTADO! Voce foi infectado.";
                     state = STATE_GAMEOVER;
                 }
                 else if (timeLeft <= 0.0f)
                 {
                     timeLeft = 0.0f;
+                    StopPhaseAudio(&last10Triggered);
+                    PlaySfx(gAssets.sndGameOver);
                     endReason = "SYSTEM FREEZE! O tempo acabou.";
                     state = STATE_GAMEOVER;
+                }
+                else
+                {
+                    if (busShock > 0.0f || enemyPenalty > 0.0f)
+                        PlaySfx(gAssets.sndDamage);
+
+                    if (timeLeft <= 10.0f && !last10Triggered)
+                    {
+                        PlaySfx(gAssets.sndLast10);
+                        last10Triggered = true;
+                    }
+                    else if (timeLeft > 10.0f && last10Triggered)
+                    {
+                        StopSfx(gAssets.sndLast10);
+                        last10Triggered = false;
+                    }
                 }
             }
             break;
 
         case STATE_PAUSED:
             if (IsKeyPressed(KEY_P))
+            {
+                ResumeSfx(gAssets.sndLast10);
                 state = STATE_PLAYING;
+            }
             else if (IsKeyPressed(KEY_R))
-                state = StartLevel(currentLevel, &level, &player, &timeLeft) ? STATE_PLAYING : STATE_ERROR;
+                state = StartLevel(currentLevel, &level, &player, &timeLeft, &last10Triggered) ? STATE_PLAYING : STATE_ERROR;
             else if (IsKeyPressed(KEY_M))
+            {
+                StopPhaseAudio(&last10Triggered);
                 state = STATE_MENU;
+            }
             break;
 
         case STATE_GAMEOVER:
             if (IsKeyPressed(KEY_R))
-                state = StartLevel(currentLevel, &level, &player, &timeLeft) ? STATE_PLAYING : STATE_ERROR;
+                state = StartLevel(currentLevel, &level, &player, &timeLeft, &last10Triggered) ? STATE_PLAYING : STATE_ERROR;
             else if (IsKeyPressed(KEY_M))
+            {
+                StopPhaseAudio(&last10Triggered);
                 state = STATE_MENU;
+            }
             break;
 
         case STATE_WIN:
             if (hasNextLevel && IsKeyPressed(KEY_ENTER))
             {
                 currentLevel++;
-                state = StartLevel(currentLevel, &level, &player, &timeLeft) ? STATE_PLAYING : STATE_ERROR;
+                state = StartLevel(currentLevel, &level, &player, &timeLeft, &last10Triggered) ? STATE_PLAYING : STATE_ERROR;
             }
             else if (IsKeyPressed(KEY_M))
             {
+                StopPhaseAudio(&last10Triggered);
                 selected = currentLevel;
                 state = STATE_MENU;
             }
@@ -265,7 +322,10 @@ int main(void)
 
         case STATE_ERROR:
             if (IsKeyPressed(KEY_M))
+            {
+                StopPhaseAudio(&last10Triggered);
                 state = STATE_MENU;
+            }
             break;
         }
 
@@ -340,6 +400,8 @@ int main(void)
 
     UnloadLighting();
     UnloadAssets();
+    if (IsAudioDeviceReady())
+        CloseAudioDevice();
     CloseWindow();
 
     return 0;
